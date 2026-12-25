@@ -12,6 +12,7 @@ import signal
 import sys
 import termios
 import time
+import unicodedata
 
 CUE = re.compile(r"(?:password|passphrase|verification code|one.time|otp|pin|yes/no|continue connecting|[?>:]\s*$)", re.I)
 
@@ -22,7 +23,13 @@ def emit(event):
 
 
 def safe(text):
-    return "".join(c if c == "\n" or 32 <= ord(c) < 127 else " " for c in text if c != "\r")
+    def graphic(c):
+        if c.isascii():
+            return c == "\n" or 32 <= ord(c) < 127
+        category = unicodedata.category(c)
+        return category[0] in "LMNPS" or category == "Zs" or c in "\u200c\u200d"
+
+    return "".join(c if graphic(c) else " " for c in text if c != "\r")
 
 
 class Broker:

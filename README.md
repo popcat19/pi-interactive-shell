@@ -14,9 +14,12 @@ Requires Linux, Python 3, bash, and Pi's interactive TUI with TTY stdin and stdo
 |---|---|
 | `/shell COMMAND` | Run in the foreground |
 | `/shell-bg COMMAND` | Start a background task |
-| `/shell-tasks` | List session task IDs and status |
+| `/shell-tasks` | List retained tasks with IDs and status |
 | `/shell-attach ID` | Attach to an active task |
 | `/shell-stop ID` | Stop a task and await cleanup |
+| `/shell-read ID` | Browse a read-only snapshot of retained output locally |
+
+Attach, stop, and read accept full IDs or unique prefixes. In the read view, use the arrow keys or PgUp/PgDn to scroll, Home/End to jump, and Esc to close.
 
 `interactive_shell` accepts `command`, optional `timeout` (0..3600 seconds), and optional `background`. Zero or an omitted timeout disables the runtime deadline by default. `--interactive-shell-timeout` sets a default explicit deadline. Prompt input has no lease or AFK timeout; the old `--interactive-shell-lease` flag is accepted but ignored.
 
@@ -24,20 +27,20 @@ Requires Linux, Python 3, bash, and Pi's interactive TUI with TTY stdin and stdo
 
 ## Terminal interaction
 
-Input is available throughout an attached task, even without a detected prompt. Keystrokes go directly to the PTY. The program controls echo, including hiding passwords for SSH and `su`. Input is never automatically suffixed with a question mark. PTY carriage returns are removed from displayed output so ordinary newlines do not produce trailing question marks.
+The shell opens in a focused view at the bottom of Pi. Input is available throughout an attached task, even without a detected prompt. Keystrokes go directly to the PTY. The program controls echo, including hiding passwords for SSH and `su`. Input is never automatically suffixed with a question mark. PTY carriage returns are removed from displayed output so ordinary newlines do not produce trailing question marks.
 
 - Esc stops the task and awaits cleanup.
 - Ctrl+] detaches without stopping. `/shell-attach ID` reconnects.
 - Ctrl+C and Ctrl+D pass through to the program for interrupt and EOF.
 - Enter, Tab, Backspace, arrow keys, Home, End, Delete, and Ctrl letter combinations pass through.
 - PgUp/PgDn browses retained output.
-- Terminal dimensions are sent to the child PTY when the screen renders at a new size.
+- The child PTY receives the dimensions of the output area. Long commands are limited to a two-line preview so the current prompt and key hints fit when space allows.
 
 Both successful and failed exits close the task screen automatically. There is no exit confirmation. Completed output is available through `shell_task` read/status calls.
 
 SSH and `su` use the same interactive path. Prompt recognition supplies context and opens background tasks when input appears necessary; it never gates attached input. Automatic screens stay attached after a response so a login can proceed into its interactive shell. Only one screen owns input at a time. Detached prompt generations do not repeatedly reopen.
 
-This is a bounded text view, not a full terminal emulator. Output controls are sanitized; full-screen applications, color rendering, and cursor-addressed screen layouts are unsupported. Actual remote SSH authentication and privileged `su` authentication require manual validation. Tests use local synthetic PTYs.
+This is a bounded text view, not a full terminal emulator. Printable Unicode is preserved and terminal controls are neutralized. Full-screen applications, color rendering, and cursor-addressed screen layouts are unsupported. Actual remote SSH authentication and privileged `su` authentication require manual validation. Tests use local synthetic PTYs.
 
 ## Ownership and output
 

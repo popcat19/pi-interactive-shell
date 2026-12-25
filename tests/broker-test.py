@@ -130,6 +130,14 @@ class BrokerTests(unittest.TestCase):
         self.assertTrue(all(len(x) <= 4096 for x in outputs))
         self.assertTrue(all(ch == "\n" or 32 <= ord(ch) < 127 for ch in "".join(outputs)))
 
+    def test_unicode_output_preserves_split_utf8_and_neutralizes_controls(self):
+        c = self.client("stty -echo; printf 'start\\360\\237'; read -r x; printf '\\247\\252 café 中文 e\u0301 ☕️ 👩\u200d💻 ن\u200cو\\r\\nA\\033]52;c;bad\\aB\\302\\233[2JC\\342\\200\\256D'")
+        self.assertEqual(c.event("output")["text"], "start")
+        c.send({"type": "raw", "value": "\n"})
+        self.assertEqual(c.event("done")["status"], "completed")
+        output = "".join(e["text"] for e in c.events if e["type"] == "output")
+        self.assertEqual(output, "start🧪 café 中文 e\u0301 ☕️ 👩\u200d💻 ن\u200cو\nA ]52;c;bad B [2JC D")
+
     def test_pipe_eof_cleans_up(self):
         c = self.client("sleep 10")
         c.process.stdin.close()
@@ -221,6 +229,13 @@ assert signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, set())
         self.assertEqual(second["text"], "Next code:")
         self.assertNotIn("synthetic-only", second["text"])
         c.send({"type": "input", "id": second["id"], "value": "synthetic-only"})
+        self.assertEqual(c.event("done")["status"], "completed")
+
+    def test_unicode_prompt_context(self):
+        c = self.client("stty -echo; printf '密码 e\u0301 👩\u200d💻: '; read -r x")
+        prompt = c.event("prompt")
+        self.assertEqual(prompt["text"], "密码 e\u0301 👩\u200d💻:")
+        c.send({"type": "input", "id": prompt["id"], "value": "synthetic-only"})
         self.assertEqual(c.event("done")["status"], "completed")
 
     def test_prompt_context_unknown_manual_and_bounds(self):

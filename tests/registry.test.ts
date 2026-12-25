@@ -1,6 +1,7 @@
 // Purpose: Verify bounded task ownership, bounded output, prompt generations, and process cleanup.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { sanitizeShellText } from "../src/shell-text.ts";
 import { TaskRegistry } from "../src/task-registry.ts";
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -19,6 +20,48 @@ test("output returned by default; registry ownership and shutdown erase it", asy
     assert.equal(owner.start("true", "/tmp", 3, 1), undefined);
   } finally { await owner.shutdown(); await other.shutdown(); }
 });
+test("shell text preserves graphic Unicode but neutralizes controls", () => {
+  const graphic = "café 中文 e\u0301 ☕️ 👩\u200d💻 ن\u200cو\u00a0✓";
+  const text = `${graphic}\r\n\x00\x1b\x7f\u009b\u202e\u2028\ud800end`;
+  assert.equal(sanitizeShellText(text), `${graphic}\n       end`);
+  assert.equal(sanitizeShellText(text, false), `${graphic}        end`);
+});
+
+test("Unicode output and prompt are preserved in live events and retained text", async () => {
+  const registry = new TaskRegistry();
+  try {
+    const prompt = "密码 e\u0301 👩\u200d💻:";
+    const task = registry.start(`stty -echo; printf '%s ' '${prompt}'; read -r x; printf '\\r\\n%s' 'résumé ✓'`, "/tmp", 3, 1)!;
+    let receivedPrompt: string | undefined;
+    const output: string[] = [];
+    task.attach(event => {
+      if (event.type === "output") output.push(event.text!);
+      if (event.type === "prompt") {
+        receivedPrompt = event.text;
+        task.submit(event.id!, "synthetic-only");
+      }
+    });
+    await task.done;
+    assert.equal(task.status, "completed");
+    assert.equal(receivedPrompt, prompt);
+    assert.equal(task.read(), `${prompt} \nrésumé ✓`);
+    assert.equal(output.join(""), task.read());
+  } finally { await registry.shutdown(); }
+});
+
+test("retained Unicode output and prompt cannot start with half a surrogate pair", async () => {
+  const registry = new TaskRegistry();
+  try {
+    const output = registry.start("printf '🧪%016383d' 0", "/tmp", 3, 1)!;
+    await output.done;
+    assert.equal(output.status, "completed");
+    assert.equal(output.read(), "0".repeat(16383));
+    const task = registry.start("stty -echo; printf '🧪%0254d: ' 0; read -r x", "/tmp", 3, 1)!;
+    for (let i = 0; i < 100 && !task.pendingPrompt(); i++) await pause(10);
+    assert.equal(task.summary().prompt, `${"0".repeat(254)}:`);
+  } finally { await registry.shutdown(); }
+});
+
 test("visible logs and flood stay bounded; history capped at sixteen", async () => {
   const registry = new TaskRegistry();
   try {

@@ -13,10 +13,7 @@
 ## Files
 
 - `broker/pty-broker.py`: Purpose: mediate a private Linux PTY through bounded, generation-checked pipe messages.
-- `src/shell-screen.ts`: Purpose: display bounded PTY output and forward local input while a task runs.
-- `src/extension.ts`: Purpose: run session PTY tasks with local interactive terminal input.
-- `src/debug-guard.ts`: Purpose: suppress Pi's global debug dump callback while sensitive custom screens are mounted.
-- `src/task-registry.ts`: Purpose: own bounded session PTY tasks independently of transient input screens.
+- [`src/context.md`](src/context.md): Purpose: index the shell extension's source files.
 - `tests/broker-test.py`: Purpose: exercise private PTY lifecycle and stale-response rejection using synthetic data.
 - `tests/screen.test.ts`: Purpose: verify interactive PTY screen input, rendering, and task lifecycle controls.
 - `tests/extension.test.ts`: Purpose: verify immediate launch, automatic completion, input passthrough, and session cleanup.

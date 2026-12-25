@@ -2,6 +2,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { boundedShellTail, sanitizeShellText } from "./shell-text.ts";
 
 export type TaskEvent = { type: string; text?: string; id?: number; lease?: number };
 const terminal = new Set(["completed", "failed", "cancelled", "timeout", "error"]);
@@ -64,11 +65,12 @@ export class ShellTask {
           this.invalidate();
         } else if (event.type === "output" && typeof event.text === "string") {
           this.invalidate();
-          const text = event.text.replace(/\r/g, "").replace(/[^\x20-\x7e\n]/g, " ");
-          this.output = (this.output + text).slice(-16384);
+          const text = sanitizeShellText(event.text);
+          this.output = boundedShellTail(this.output + text, 16384);
           this.listener?.({ type: "output", text });
         } else if (event.type === "prompt" && Number.isSafeInteger(event.id) && Number.isFinite(event.lease) && event.lease >= 0 && event.lease <= 120) {
-          this.prompt = { id: event.id, deadline: Infinity, text: typeof event.text === "string" ? event.text.replace(/[^\x20-\x7e]/g, " ").trim().slice(-256) || "Input requested (prompt text unavailable)" : "Input requested (prompt text unavailable)" };
+          const text = typeof event.text === "string" ? boundedShellTail(sanitizeShellText(event.text, false).trim(), 256) : "";
+          this.prompt = { id: event.id, deadline: Infinity, text: text || "Input requested (prompt text unavailable)" };
           this.status = "waiting-for-user";
           clearTimeout(this.promptTimer);
 

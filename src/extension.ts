@@ -1,12 +1,19 @@
 // Purpose: Run session PTY tasks with local interactive terminal input.
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { createBashTool } from "@earendil-works/pi-coding-agent";
+import { isKeyRelease, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { suppressDebug } from "./debug-guard.ts";
 import { ShellScreen } from "./shell-screen.ts";
 import { TaskRegistry, type ShellTask } from "./task-registry.ts";
 
 const LOGGING = ["PI_TUI_WRITE_LOG", "PI_TUI_DEBUG", "PI_TUI_DEBUG_REDRAW"];
+const CHAT_ROWS = 2;
+// Fullscreen Pi reserves scroll keys for the transcript unless an overlay owns focus.
+const shellView: Parameters<ExtensionUIContext["custom"]>[1] = {
+  overlay: true,
+  overlayOptions: { anchor: "bottom-center", width: "100%", maxHeight: "100%", margin: { top: CHAT_ROWS } },
+};
 const result = (text: string) => ({ content: [{ type: "text" as const, text }], details: undefined });
 const statusResult = (status: string) => result(`Shell status: ${status}.`);
 export default function extension(pi: ExtensionAPI) {
@@ -64,7 +71,7 @@ export default function extension(pi: ExtensionAPI) {
           cancel, close, detach: close,
           input: data => task.input(data),
           resize: (columns, rows) => task.resize(columns, rows),
-        }, () => tui.requestRender(), () => tui.terminal?.rows ?? 24, (role, text) => theme.fg?.(role, text) ?? text);
+        }, () => tui.requestRender(), () => Math.max(1, (tui.terminal?.rows ?? 24) - CHAT_ROWS), (role, text) => theme.fg?.(role, text) ?? text);
         screen.start(task.id, task.command);
         task.attach(event => {
           if (closing) return;
@@ -74,12 +81,64 @@ export default function extension(pi: ExtensionAPI) {
         if (!task.active) screen.finish(task.status);
         if (signal?.aborted) queueMicrotask(cancel);
         return screen;
-      });
+      }, shellView);
     } finally {
       closing = true;
       signal?.removeEventListener("abort", cancel);
       task.detach(); screen?.dispose(); restoreDebug?.(); closeActive = undefined;
       await cancellation;
+    }
+  }
+  async function readOutput(task: ShellTask, ctx: ExtensionContext) {
+    let output = task.read();
+    let lines: string[] = [];
+    let restoreDebug: (() => void) | undefined;
+    try {
+      await ctx.ui.custom<void>((tui, _theme, _keys, done) => {
+        restoreDebug = suppressDebug(tui);
+        let closed = false;
+        const close = () => { if (!closed) { closed = true; done(); } };
+        closeActive = close;
+        let offset = Infinity, pageSize = 1, lastOffset = 0, wrappedWidth = 0;
+        return {
+          invalidate() { wrappedWidth = 0; },
+          handleInput(data: string) {
+            if (closed || isKeyRelease(data)) return;
+            if (matchesKey(data, "escape") || matchesKey(data, "ctrl+]")) { close(); return; }
+            const current = Math.min(offset, lastOffset);
+            if (matchesKey(data, "up")) offset = current - 1;
+            else if (matchesKey(data, "down")) offset = current + 1;
+            else if (matchesKey(data, "pageUp")) offset = current - pageSize;
+            else if (matchesKey(data, "pageDown")) offset = current + pageSize;
+            else if (matchesKey(data, "home")) offset = 0;
+            else if (matchesKey(data, "end")) offset = Infinity;
+            else return;
+            offset = Math.max(0, offset);
+            tui.requestRender();
+          },
+          render(width: number) {
+            if (closed) return [];
+            const w = Math.max(1, width);
+            const rows = Math.max(1, (tui.terminal?.rows ?? 24) - CHAT_ROWS);
+            if (wrappedWidth !== w) {
+              lines = wrapTextWithAnsi(output || "(No retained output)", w);
+              wrappedWidth = w;
+            }
+            pageSize = Math.max(1, rows - 2);
+            lastOffset = Math.max(0, lines.length - pageSize);
+            const start = Math.min(offset, lastOffset), end = Math.min(start + pageSize, lines.length);
+            const body = lines.slice(start, end);
+            if (rows > 1) body.unshift(`Task output: ${task.id} · ${start + 1}–${end}/${lines.length}`);
+            if (rows > 2) body.push("↑/↓ PgUp/PgDn: scroll | Home/End: jump | Esc: close");
+            return body.map(line => truncateToWidth(line, w));
+          },
+        };
+      }, shellView);
+    } finally {
+      output = "";
+      lines = [];
+      restoreDebug?.();
+      closeActive = undefined;
     }
   }
   async function run(command: string, timeout: number | undefined, background: boolean, ctx: ExtensionContext, signal?: AbortSignal, local = false) {
@@ -164,22 +223,52 @@ export default function extension(pi: ExtensionAPI) {
       ctx.ui.notify(text.startsWith("{") ? text.split("\n")[0] : text, "info");
     } });
   }
+  function resolveTask(id: string, command: string, ctx: ExtensionContext): ShellTask | undefined {
+    const prefix = id.trim().toLowerCase();
+    if (!prefix) { ctx.ui.notify(`Usage: /${command} ID (full ID or unique prefix from /shell-tasks)`, "info"); return; }
+    const matches = registry.list().filter(task => task.id.toLowerCase().startsWith(prefix));
+    if (matches.length > 1) { ctx.ui.notify("Ambiguous shell task ID prefix. Use a longer prefix or full ID from /shell-tasks.", "info"); return; }
+    const task = matches.length === 1 ? registry.get(matches[0].id) : undefined;
+    if (!task) ctx.ui.notify("Shell task not found. Use /shell-tasks to see retained tasks.", "info");
+    return task;
+  }
+  function shellViewAvailable(ctx: ExtensionContext) {
+    if (!available(ctx)) ctx.ui.notify("Shell views require Pi's interactive Linux terminal.", "warning");
+    else if (logging()) ctx.ui.notify("Shell view blocked by Pi TUI debug logging. Unset PI_TUI_WRITE_LOG, PI_TUI_DEBUG, and PI_TUI_DEBUG_REDRAW before opening it.", "warning");
+    else if (busy) ctx.ui.notify("Shell view busy. Close or detach the current shell view before opening another.", "info");
+    else return true;
+    return false;
+  }
   pi.registerCommand("shell-tasks", { description: "List session task IDs and status without output", handler: async (_args, ctx) => {
-    if (available(ctx)) ctx.ui.notify(JSON.stringify(registry.list()), "info");
-  } });
-  pi.registerCommand("shell-stop", { description: "Stop and reap a session task by ID", handler: async (id, ctx) => {
     if (!available(ctx)) return;
-    const task = registry.get(id.trim());
-    if (task) await task.stop();
-    ctx.ui.notify(task ? `Shell task ${task.id}: ${task.status}` : "Shell task not found", "info");
+    const rows = registry.list().map(task => `${task.id}  ${task.status}${task.exitCode === undefined ? "" : ` (exit ${task.exitCode})`}`);
+    ctx.ui.notify(rows.length ? rows.join("\n") : "No retained shell tasks.", "info");
   } });
-  pi.registerCommand("shell-attach", { description: "Focus an existing session task; Ctrl+] detaches without stopping", handler: async (id, ctx) => {
-    if (!available(ctx) || logging() || busy) return;
-    const task = registry.get(id.trim());
-    if (!task) { ctx.ui.notify("Shell task not found", "info"); return; }
+  pi.registerCommand("shell-stop", { description: "Stop and reap a session task by full ID or unique prefix", handler: async (id, ctx) => {
+    if (!available(ctx)) return;
+    const task = resolveTask(id, "shell-stop", ctx);
+    if (!task) return;
+    await task.stop();
+    ctx.ui.notify(`Shell task ${task.id}: ${task.status}`, "info");
+  } });
+  pi.registerCommand("shell-attach", { description: "Focus an active task by full ID or unique prefix; Ctrl+] detaches", handler: async (id, ctx) => {
+    if (!shellViewAvailable(ctx)) return;
+    const task = resolveTask(id, "shell-attach", ctx);
+    if (!task) return;
+    if (!task.active || !["running", "waiting-for-user"].includes(task.status)) {
+      ctx.ui.notify(`Shell task ${task.id} is not running (${task.status}). View retained output with /shell-read ${task.id}.`, "info");
+      return;
+    }
     busy = true;
     ctx.ui.setStatus?.(`shell-${task.id}`, undefined);
     try { await focus(task, ctx); } catch { ctx.ui.notify("Shell screen unavailable", "error"); } finally { busy = false; drain(); }
+  } });
+  pi.registerCommand("shell-read", { description: "View retained task output locally by full ID or unique prefix", handler: async (id, ctx) => {
+    if (!shellViewAvailable(ctx)) return;
+    const task = resolveTask(id, "shell-read", ctx);
+    if (!task) return;
+    busy = true;
+    try { await readOutput(task, ctx); } catch { ctx.ui.notify("Shell output view unavailable", "error"); } finally { busy = false; drain(); }
   } });
   pi.on("session_start", async () => {
     pending.clear();
